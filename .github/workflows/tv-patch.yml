@@ -36,6 +36,18 @@ jobs:
       - name: Patch AndroidManifest.xml for Leanback TV
         run: python3 scripts/patch_manifest.py tv_src/AndroidManifest.xml
 
+      - name: Patch any extra HTML assets for TV focus
+        run: |
+          python3 - << 'EOF'
+          from pathlib import Path
+          marker = "/* TV_FOCUS_PATCH */"
+          css = f"<style>{marker}html,body{{overflow-y:auto!important;}}:focus,:focus-visible{{outline:3px solid #00e5ff!important;}}</style>"
+          for p in Path("tv_src/assets").rglob("*.html"):
+              txt = p.read_text(encoding="utf-8", errors="ignore")
+              if marker not in txt:
+                  p.write_text((txt.replace("</head>", css + "</head>", 1) if "</head>" in txt else css + txt), encoding="utf-8")
+          EOF
+
       - name: Rebuild unsigned TV APK
         run: apktool b tv_src -o MovieDeck-TV-unsigned.apk
 
