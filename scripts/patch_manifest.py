@@ -23,10 +23,14 @@ ensure_feature("android.software.leanback", "false")
 ensure_feature("android.hardware.touchscreen", "false")
 
 app = root.find("application")
-if app is not None and not app.attrib.get(NS + "banner"):
-    app.attrib[NS + "banner"] = "@mipmap/ic_launcher"
+if app is not None:
+    if not app.attrib.get(NS + "banner"):
+        app.attrib[NS + "banner"] = "@mipmap/ic_launcher"
+    app.attrib[NS + "hardwareAccelerated"] = "true"
+    app.attrib[NS + "usesCleartextTraffic"] = "true"
 
 for activity in root.findall(".//activity"):
+    activity.attrib[NS + "hardwareAccelerated"] = "true"
     intent_filters = activity.findall("intent-filter")
     has_launcher = any(
         any(c.attrib.get(NS + "name") == "android.intent.category.LAUNCHER" for c in f.findall("category"))
@@ -42,3 +46,21 @@ for activity in root.findall(".//activity"):
                 ET.SubElement(f, "category", {NS + "name": "android.intent.category.LEANBACK_LAUNCHER"})
 
 tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
+
+# Patch offline.html (if present) for visible D-pad focus & scrolling
+offline_html = manifest_path.parent / "assets" / "offline.html"
+if offline_html.exists():
+    html = offline_html.read_text(encoding="utf-8", errors="ignore")
+    marker = "/* TV_FOCUS_PATCH */"
+    if marker not in html:
+        style = (
+            f"<style>{marker}"
+            "html,body{overflow-y:auto!important;scroll-behavior:smooth;}"
+            ":focus,:focus-visible{outline:3px solid #00e5ff!important;outline-offset:2px!important;}"
+            "</style>"
+        )
+        if "</head>" in html:
+            html = html.replace("</head>", style + "</head>", 1)
+        else:
+            html = style + html
+        offline_html.write_text(html, encoding="utf-8")
