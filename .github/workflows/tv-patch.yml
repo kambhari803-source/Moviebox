@@ -9,7 +9,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Java & Android SDK tools
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -17,70 +17,42 @@ jobs:
 
       - name: Install apktool
         run: |
-          sudo curl -L https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -o /usr/local/bin/apktool
+          set -e
+          sudo curl -fsSL https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool -o /usr/local/bin/apktool
           sudo chmod +x /usr/local/bin/apktool
-          APKTOOL_JAR=$(curl -s https://api.github.com/repos/iBotPeaches/Apktool/releases/latest | grep browser_download_url | grep '\.jar"' | cut -d '"' -f 4)
-          curl -L "$APKTOOL_JAR" -o /usr/local/bin/apktool.jar
+          APKTOOL_JAR=$(curl -fsSL https://api.github.com/repos/iBotPeaches/Apktool/releases/latest | grep -oE 'https://[^"]+/apktool_[0-9.]+\.jar' | head -n 1)
+          echo "Downloading: $APKTOOL_JAR"
+          curl -fsSL "$APKTOOL_JAR" -o /usr/local/bin/apktool.jar
+          apktool -version
 
-      - name: Decompile MovieDeck.apk
-        run: apktool d MovieDeck.apk -o tv_src -f
+      - name: Find & Decompile APK
+        run: |
+          set -e
+          APK_FILE=$(find . -maxdepth 2 -iname "MovieDeck*.apk" -o -iname "*.apk" | head -n 1)
+          test -n "$APK_FILE"
+          echo "Using APK: $APK_FILE"
+          apktool d "$APK_FILE" -o tv_src -f
 
       - name: Patch AndroidManifest.xml for Leanback TV
-        run: python3 - <<'EOF'
-        from pathlib import Path
-        import xml.etree.ElementTree as ET
-
-        manifest_path = Path("tv_src/AndroidManifest.xml")
-        ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
-        tree = ET.parse(manifest_path)
-        root = tree.getroot()
-        NS = "{http://schemas.android.com/apk/res/android}"
-
-        def ensure_feature(name, req="false"):
-            for elem in root.findall("uses-feature"):
-                if elem.attrib.get(NS + "name") == name:
-                    elem.attrib[NS + "required"] = req
-                    return
-            ET.SubElement(root, "uses-feature", {NS + "name": name, NS + "required": req})
-
-        ensure_feature("android.software.leanback", "false")
-        ensure_feature("android.hardware.touchscreen", "false")
-
-        app = root.find("application")
-        if app is not None and not app.attrib.get(NS + "banner"):
-            # Agar res/drawable mein banner hai toh set karo; warna launcher icon fallback
-            app.attrib[NS + "banner"] = "@mipmap/ic_launcher"
-
-        for activity in root.findall(".//activity"):
-            intent_filters = activity.findall("intent-filter")
-            has_launcher = any(
-                any(c.attrib.get(NS + "name") == "android.intent.category.LAUNCHER" for c in f.findall("category"))
-                for f in intent_filters
-            )
-            if has_launcher:
-                for f in intent_filters:
-                    cats = [c.attrib.get(NS + "name") for c in f.findall("category")]
-                    if "android.intent.category.LAUNCHER" in cats and "android.intent.category.LEANBACK_LAUNCHER" not in cats:
-                        ET.SubElement(f, "category", {NS + "name": "android.intent.category.LEANBACK_LAUNCHER"})
-
-        tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
-        EOF
+        run: python3 scripts/patch_manifest.py tv_src/AndroidManifest.xml
 
       - name: Rebuild unsigned TV APK
         run: apktool b tv_src -o MovieDeck-TV-unsigned.apk
 
-      - name: Setup Android Build-Tools (zipalign & apksigner)
+      - name: Setup Android Build-Tools
         run: |
+          set -e
           ANDROID_HOME=$HOME/android-sdk
           mkdir -p "$ANDROID_HOME/cmdline-tools"
-          curl -sSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o cmdline.zip
-          unzip -q cmdline.zip -d "$ANDROID_HOME/cmdline-tools"
+          curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o cmdline.zip
+          unzip -qo cmdline.zip -d "$ANDROID_HOME/cmdline-tools"
           mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "build-tools;34.0.0" > /dev/null
-          echo "BUILD_TOOLS=$ANDROID_HOME/build-tools/34.0.0" >> $GITHUB_ENV
+          echo "BUILD_TOOLS=$ANDROID_HOME/build-tools/34.0.0" >> "$GITHUB_ENV"
 
-      - name: Zipalign & Sign APK (debug keystore)
+      - name: Zipalign & Sign APK
         run: |
+          set -e
           "$BUILD_TOOLS/zipalign" -p -f 4 MovieDeck-TV-unsigned.apk MovieDeck-TV-aligned.apk
           keytool -genkeypair -v -keystore tv-debug.keystore -alias tvkey -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=TV,OU=Dev,O=Local,L=IN,S=DL,C=IN"
           "$BUILD_TOOLS/apksigner" sign --ks tv-debug.keystore --ks-pass pass:android --key-pass pass:android --out MovieDeck-TV-signed.apk MovieDeck-TV-aligned.apk
